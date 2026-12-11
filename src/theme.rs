@@ -265,12 +265,12 @@ impl ThemePalette {
     pub fn minimal_dark() -> Self {
         Self {
             name: "Minimal Dark",
-            bg_chrome: hex_alpha(0x0c0d0fe0),
-            bg_sidebar: hex_alpha(0x1a1918e3),
-            bg_sidebar_top: hex_alpha(0x24292ed9),
-            bg_sidebar_mid: hex_alpha(0x1a1918e3),
-            bg_sidebar_bottom: hex_alpha(0x131212ed),
-            bg_editor: hex_alpha(0x111111eb),
+            bg_chrome: hex_alpha(0x0c0d0fc0),
+            bg_sidebar: hex_alpha(0x1a1918c0),
+            bg_sidebar_top: hex_alpha(0x24292eb8),
+            bg_sidebar_mid: hex_alpha(0x1a1918c0),
+            bg_sidebar_bottom: hex_alpha(0x131212c6),
+            bg_editor: hex_alpha(0x111111d0),
             bg_surface: hex(0x18181b),
             bg_hover: hex_alpha(0xffffff10),
             bg_active_tab: hex_alpha(0x181a1fc4),
@@ -280,7 +280,7 @@ impl ThemePalette {
             bg_find_match: hex_alpha(0xfacc1530),
             bg_find_current: hex_alpha(0xffffff38),
             bg_bracket_match: hex_alpha(0xffffff24),
-            bg_git_drawer: hex_alpha(0x0d0d10eb),
+            bg_git_drawer: hex_alpha(0x0d0d10d0),
             border: hex(0x282828),
             border_subtle: hex(0x1e1e1e),
 
