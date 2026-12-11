@@ -46,6 +46,7 @@ pub enum SettingsTab {
     Editor,
     Window,
     Vcs,
+    Discord,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,7 @@ pub enum SettingsFocusField {
     None,
     Search,
     EditorFont,
+    DiscordClientId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +107,12 @@ pub enum SettingsAction {
     SetGitGraphPosition(GitGraphPosition),
     SetGitGraphButtonPosition(GitGraphButtonPosition),
     ToggleStatusBar,
+    ToggleDiscordRpc,
+    ToggleDiscordRpcIdle,
+    ToggleDiscordRpcFile,
+    ToggleDiscordRpcWorkspace,
+    ToggleDiscordRpcElapsed,
+    ToggleDiscordRpcFedIcon,
     FocusField(SettingsFocusField),
     StartRecordKeybind(String),
     ResetKeybind(String),
@@ -206,6 +214,7 @@ pub fn render_settings_modal<V: 'static>(
             SettingsTab::Editor => "Editor",
             SettingsTab::Window => "Window & Layout",
             SettingsTab::Vcs => "Version Control",
+            SettingsTab::Discord => "Discord Rich Presence",
         }
     };
 
@@ -403,6 +412,19 @@ pub fn render_settings_modal<V: 'static>(
                                             cx,
                                         );
                                     }),
+                                ))
+                                .child(nav_item(
+                                    "set-nav-discord",
+                                    "Discord RPC",
+                                    !is_searching && active_tab == SettingsTab::Discord,
+                                    cx.listener(move |this, _, window, cx| {
+                                        on_action(
+                                            this,
+                                            SettingsAction::SetTab(SettingsTab::Discord),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
                                 )),
                         )
                         .child(
@@ -423,7 +445,7 @@ pub fn render_settings_modal<V: 'static>(
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(gpui::rgb(0x8e8e93))
-                                        .child("Fed · 0.1.0"),
+                                        .child("Fed"),
                                 ),
                         ),
                 )
@@ -1357,6 +1379,96 @@ pub fn render_settings_modal<V: 'static>(
                                                     ))
                                                 },
                                             )
+                                        })
+                                        // KEYMAP
+                                        .when(show_group(SettingsTab::Discord), |d| {
+                                            d.child(zed_control_row(
+                                                "Application ID",
+                                                "Discord application used for this Rich Presence activity.",
+                                                div()
+                                                    .id("discord-client-id")
+                                                    .w(px(210.0))
+                                                    .h(px(30.0))
+                                                    .px(px(10.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(gpui::rgb(0x18181b))
+                                                    .border_1()
+                                                    .border_color(if focused_field == SettingsFocusField::DiscordClientId {
+                                                        gpui::rgb(0x52525b)
+                                                    } else {
+                                                        gpui::rgba(0xffffff14)
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .text_size(px(12.0))
+                                                    .font(gpui::font("JetBrains Mono"))
+                                                    .text_color(gpui::rgb(0xe4e4e7))
+                                                    .cursor_text()
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        cx.stop_propagation();
+                                                        on_action(
+                                                            this,
+                                                            SettingsAction::FocusField(SettingsFocusField::DiscordClientId),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child(settings.discord_rpc_client_id.clone()),
+                                            ))
+                                            .child(zed_toggle_row(
+                                                "discord-rpc-enabled",
+                                                "Enable Discord Rich Presence",
+                                                "Show what you’re working on in your Discord status.",
+                                                settings.discord_rpc_enabled,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    on_action(this, SettingsAction::ToggleDiscordRpc, window, cx);
+                                                }),
+                                            ))
+                                            .child(zed_toggle_row(
+                                                "discord-rpc-idle",
+                                                "Show Getting Started while idle",
+                                                "Use the Fed artwork and Getting Started activity when no file is open.",
+                                                settings.discord_rpc_show_while_idle,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    on_action(this, SettingsAction::ToggleDiscordRpcIdle, window, cx);
+                                                }),
+                                            ))
+                                            .child(zed_toggle_row(
+                                                "discord-rpc-file",
+                                                "Show current file and language",
+                                                "Share the active file name and its language logo.",
+                                                settings.discord_rpc_show_file,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    on_action(this, SettingsAction::ToggleDiscordRpcFile, window, cx);
+                                                }),
+                                            ))
+                                            .child(zed_toggle_row(
+                                                "discord-rpc-workspace",
+                                                "Show workspace name",
+                                                "Include the open project name in your activity.",
+                                                settings.discord_rpc_show_workspace,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    on_action(this, SettingsAction::ToggleDiscordRpcWorkspace, window, cx);
+                                                }),
+                                            ))
+                                            .child(zed_toggle_row(
+                                                "discord-rpc-elapsed",
+                                                "Show elapsed time",
+                                                "Display how long you’ve been on the current file or Getting Started screen.",
+                                                settings.discord_rpc_show_elapsed,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    on_action(this, SettingsAction::ToggleDiscordRpcElapsed, window, cx);
+                                                }),
+                                            ))
+                                            .child(zed_toggle_row(
+                                                "discord-rpc-fed-icon",
+                                                "Show Fed icon while working",
+                                                "Show Fed as a small icon beside the language logo.",
+                                                settings.discord_rpc_show_fed_icon,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    on_action(this, SettingsAction::ToggleDiscordRpcFedIcon, window, cx);
+                                                }),
+                                            ))
                                         })
                                         // KEYMAP
                                         .when(show_group(SettingsTab::Keybindings), |d| {

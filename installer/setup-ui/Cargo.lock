@@ -1182,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "fed-setup"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "embed-resource",
  "gpui",

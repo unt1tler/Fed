@@ -205,8 +205,26 @@ pub fn prepare_editor_paint(
     let has_selection = buffer.cursor.has_selection();
     let brackets = buffer.matching_bracket_pair();
     let indent_step = detect_indent_step(buffer, settings.tab_size);
-    let (active_scope_col, active_scope_range) =
-        compute_active_scope(buffer, cursor_line, indent_step);
+    let (active_scope_col, active_scope_range) = match &buffer.active_scope_cache {
+        Some((revision, cached_line, cached_step, scope_col, scope_range))
+            if *revision == buffer.revision
+                && *cached_line == cursor_line
+                && *cached_step == indent_step =>
+        {
+            (*scope_col, scope_range.clone())
+        }
+        _ => {
+            let (scope_col, scope_range) = compute_active_scope(buffer, cursor_line, indent_step);
+            buffer.active_scope_cache = Some((
+                buffer.revision,
+                cursor_line,
+                indent_step,
+                scope_col,
+                scope_range.clone(),
+            ));
+            (scope_col, scope_range)
+        }
+    };
 
     let visible_count = last_line.saturating_sub(metrics.first_line);
     let raw_indent_levels = compute_visible_indent_levels(

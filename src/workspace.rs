@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PaletteMode {
@@ -93,6 +93,46 @@ fn is_markdown_buffer(buf: &TextBuffer) -> bool {
         .unwrap_or(&buf.title)
         .to_ascii_lowercase();
     lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdx")
+}
+
+fn unix_timestamp_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
+}
+
+fn truncate_presence_text(value: &str) -> String {
+    value.chars().take(128).collect()
+}
+
+fn discord_language_asset(language: &str) -> (String, String) {
+    let (icon, label) = match language.to_ascii_lowercase().as_str() {
+        "javascript" | "javascript react" => ("javascript", "JavaScript"),
+        "typescript" | "typescript react" => ("typescript", "TypeScript"),
+        "rust" => ("rust", "Rust"),
+        "python" => ("python", "Python"),
+        "go" => ("go", "Go"),
+        "c" => ("c", "C"),
+        "c++" => ("cplusplus", "C++"),
+        "html" => ("html5", "HTML5"),
+        "css" | "scss" | "sass" => ("css3", "CSS"),
+        "json" | "json with comments" => ("json", "JSON"),
+        "markdown" | "mdx" => ("markdown", "Markdown"),
+        _ => (
+            "fed",
+            "Fed",
+        ),
+    };
+    let image = if icon == "fed" {
+        "https://raw.githubusercontent.com/unt1tler/Fed/main/assets/fed-logo.png".to_string()
+    } else {
+        // Devicon publishes SVG originals; wsrv converts them to PNG for Discord's image proxy.
+        format!(
+            "https://wsrv.nl/?url=cdn.jsdelivr.net/gh/devicons/devicon@latest/icons/{icon}/{icon}-original.svg&output=png&w=512&h=512&fit=contain"
+        )
+    };
+    (image, label.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -679,6 +719,9 @@ pub struct FedWorkspace {
     settings_search: InputField,
     editor_font_draft: InputField,
     ui_font_draft: InputField,
+    discord_client_id_draft: InputField,
+    discord_presence_key: String,
+    discord_presence_started_at: u64,
     tree_prompt: TreePrompt,
     tree_prompt_text: InputField,
     tree_context_menu: Option<TreeContextMenu>,
@@ -728,6 +771,7 @@ impl FedWorkspace {
 
         let editor_font_draft = InputField::new(settings.editor_font_family.clone());
         let ui_font_draft = InputField::new(settings.ui_font_family.clone());
+        let discord_client_id_draft = InputField::new(settings.discord_rpc_client_id.clone());
         let respect_gitignore = settings.respect_gitignore;
 
         let mut workspace = Self {
@@ -804,6 +848,9 @@ impl FedWorkspace {
             settings_search: InputField::default(),
             editor_font_draft,
             ui_font_draft,
+            discord_client_id_draft,
+            discord_presence_key: String::new(),
+            discord_presence_started_at: unix_timestamp_now(),
             tree_prompt: TreePrompt::None,
             tree_prompt_text: InputField::default(),
             tree_context_menu: None,
@@ -846,6 +893,7 @@ impl FedWorkspace {
 
         workspace.start_settings_watcher(cx);
         workspace.start_cursor_blink(cx);
+        workspace.start_discord_presence_updates(cx);
 
         if let Some(p) = initial_path {
             if p.is_dir() {
@@ -1063,6 +1111,117 @@ impl FedWorkspace {
             }
         })
         .detach();
+    }
+
+    fn start_discord_presence_updates(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(5))
+                    .await;
+                if this
+                    .update(cx, |ws, _| ws.publish_discord_presence())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn publish_discord_presence(&mut self) {
+        if self.embedded {
+            return;
+        }
+        let client_id = self.settings.discord_rpc_client_id.trim().to_string();
+        if !self.settings.discord_rpc_enabled || client_id.is_empty() {
+            crate::discord_rpc::set_activity(None);
+            return;
+        }
+
+        let get_started = self.buffers.is_empty()
+            && self.inspected_commit.is_none()
+            && !self.git_graph_active;
+        if get_started && !self.settings.discord_rpc_show_while_idle {
+            crate::discord_rpc::set_activity(None);
+            return;
+        }
+
+        let active = self.active_buffer().map(|buffer| {
+            (
+                buffer.title.clone(),
+                buffer.path.as_ref().map(|p| p.display().to_string()),
+                buffer.highlighter.language_name().to_string(),
+            )
+        });
+        let workspace = if self.file_tree.root.is_some() {
+            self.file_tree.root_name.clone()
+        } else {
+            "Fed".to_string()
+        };
+        let activity_key = if get_started {
+            format!("getting-started:{workspace}")
+        } else if let Some((title, path, _)) = &active {
+            path.clone().unwrap_or_else(|| format!("untitled:{title}"))
+        } else {
+            format!("fed:{workspace}")
+        };
+        if self.discord_presence_key != activity_key {
+            self.discord_presence_key = activity_key;
+            self.discord_presence_started_at = unix_timestamp_now();
+        }
+
+        let details = if get_started {
+            "Getting Started".to_string()
+        } else if self.settings.discord_rpc_show_file {
+            active
+                .as_ref()
+                .map(|(title, _, _)| format!("Editing {title}"))
+                .unwrap_or_else(|| "Using Fed".to_string())
+        } else {
+            "Coding in Fed".to_string()
+        };
+        let state = if self.settings.discord_rpc_show_workspace {
+            workspace
+        } else if let Some((_, _, language)) = &active {
+            language.clone()
+        } else {
+            "Fed code editor".to_string()
+        };
+        let (large_image, large_text) = if get_started {
+            (
+                "https://raw.githubusercontent.com/unt1tler/Fed/main/assets/fed-logo.png".to_string(),
+                "Fed".to_string(),
+            )
+        } else if self.settings.discord_rpc_show_file {
+            active
+                .as_ref()
+                .map(|(_, _, language)| discord_language_asset(language))
+                .unwrap_or_else(|| ("fed".to_string(), "Fed".to_string()))
+        } else {
+            (
+                "https://raw.githubusercontent.com/unt1tler/Fed/main/assets/fed-logo.png".to_string(),
+                "Fed".to_string(),
+            )
+        };
+
+        let fed_logo = "https://raw.githubusercontent.com/unt1tler/Fed/main/assets/fed-logo.png";
+        crate::discord_rpc::set_activity(Some(crate::discord_rpc::Activity {
+            client_id,
+            details: truncate_presence_text(&details),
+            state: truncate_presence_text(&state),
+            large_image,
+            large_text,
+            small_image: (!get_started && self.settings.discord_rpc_show_fed_icon)
+                .then(|| fed_logo.to_string()),
+            small_text: (!get_started && self.settings.discord_rpc_show_fed_icon)
+                .then(|| "Fed".to_string()),
+            start_timestamp: self
+                .settings
+                .discord_rpc_show_elapsed
+                .then_some(self.discord_presence_started_at),
+        }));
     }
 
     fn start_settings_watcher(&mut self, cx: &mut Context<Self>) {
@@ -1461,6 +1620,8 @@ impl FedWorkspace {
             .set_text(self.settings.editor_font_family.clone());
         self.ui_font_draft
             .set_text(self.settings.ui_font_family.clone());
+        self.discord_client_id_draft
+            .set_text(self.settings.discord_rpc_client_id.clone());
         if gitignore_changed {
             self.file_tree.respect_gitignore = self.settings.respect_gitignore;
             self.file_tree.refresh();
@@ -2440,6 +2601,8 @@ impl FedWorkspace {
                     .set_text(self.settings.editor_font_family.clone());
                 self.ui_font_draft
                     .set_text(self.settings.ui_font_family.clone());
+                self.discord_client_id_draft
+                    .set_text(self.settings.discord_rpc_client_id.clone());
                 cx.notify();
                 return;
             }
@@ -2618,8 +2781,30 @@ impl FedWorkspace {
             SettingsAction::ToggleStatusBar => {
                 self.settings.show_status_bar = !self.settings.show_status_bar;
             }
+            SettingsAction::ToggleDiscordRpc => {
+                self.settings.discord_rpc_enabled = !self.settings.discord_rpc_enabled;
+            }
+            SettingsAction::ToggleDiscordRpcIdle => {
+                self.settings.discord_rpc_show_while_idle = !self.settings.discord_rpc_show_while_idle;
+            }
+            SettingsAction::ToggleDiscordRpcFile => {
+                self.settings.discord_rpc_show_file = !self.settings.discord_rpc_show_file;
+            }
+            SettingsAction::ToggleDiscordRpcWorkspace => {
+                self.settings.discord_rpc_show_workspace = !self.settings.discord_rpc_show_workspace;
+            }
+            SettingsAction::ToggleDiscordRpcElapsed => {
+                self.settings.discord_rpc_show_elapsed = !self.settings.discord_rpc_show_elapsed;
+            }
+            SettingsAction::ToggleDiscordRpcFedIcon => {
+                self.settings.discord_rpc_show_fed_icon = !self.settings.discord_rpc_show_fed_icon;
+            }
             SettingsAction::FocusField(f) => {
                 self.settings_focus = f;
+                if f == SettingsFocusField::DiscordClientId {
+                    self.discord_client_id_draft
+                        .set_text(self.settings.discord_rpc_client_id.clone());
+                }
                 self.recording_keybind = None;
                 cx.notify();
                 return;
@@ -3009,14 +3194,22 @@ impl FedWorkspace {
                 }
             } else if self.settings_focus != SettingsFocusField::None {
                 let target_is_editor = self.settings_focus == SettingsFocusField::EditorFont;
+                let target_is_discord_id = self.settings_focus == SettingsFocusField::DiscordClientId;
                 let draft = if target_is_editor {
                     &mut self.editor_font_draft
+                } else if target_is_discord_id {
+                    &mut self.discord_client_id_draft
                 } else {
                     &mut self.ui_font_draft
                 };
                 if key == "enter" {
                     let val = draft.trim().to_string();
-                    if !val.is_empty() {
+                    if target_is_discord_id {
+                        if val.len() <= 20 && val.bytes().all(|b| b.is_ascii_digit()) {
+                            self.settings.discord_rpc_client_id = val;
+                            self.save_settings(cx);
+                        }
+                    } else if !val.is_empty() {
                         if target_is_editor {
                             self.settings.editor_font_family = val;
                         } else {
@@ -3029,14 +3222,26 @@ impl FedWorkspace {
                 } else {
                     let (changed, redraw) = draft.handle_key(ks, cx);
                     if changed {
-                        let val = draft.trim().to_string();
-                        if !val.is_empty() {
-                            if target_is_editor {
-                                self.settings.editor_font_family = val;
-                            } else {
-                                self.settings.ui_font_family = val;
-                            }
+                        if target_is_discord_id {
+                            let val = draft
+                                .as_str()
+                                .chars()
+                                .filter(char::is_ascii_digit)
+                                .take(20)
+                                .collect::<String>();
+                            draft.set_text(val.clone());
+                            self.settings.discord_rpc_client_id = val;
                             self.save_settings(cx);
+                        } else {
+                            let val = draft.trim().to_string();
+                            if !val.is_empty() {
+                                if target_is_editor {
+                                    self.settings.editor_font_family = val;
+                                } else {
+                                    self.settings.ui_font_family = val;
+                                }
+                                self.save_settings(cx);
+                            }
                         }
                     }
                     if redraw {

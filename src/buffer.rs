@@ -51,6 +51,8 @@ pub struct SearchMatch {
 
 pub struct TextBuffer {
     pub id: usize,
+    pub revision: u64,
+    pub active_scope_cache: Option<(u64, usize, usize, Option<usize>, std::ops::Range<usize>)>,
     pub path: Option<PathBuf>,
     pub title: String,
     pub rope: Rope,
@@ -74,6 +76,8 @@ impl TextBuffer {
     pub fn new_untitled(id: usize) -> Self {
         Self {
             id,
+            revision: 0,
+            active_scope_cache: None,
             path: None,
             title: "untitled".to_string(),
             rope: Rope::new(),
@@ -112,6 +116,8 @@ impl TextBuffer {
         let ast_dirty = ast.is_some();
         Ok(Self {
             id,
+            revision: 0,
+            active_scope_cache: None,
             path: Some(path),
             title,
             rope: Rope::from_str(&normalized),
@@ -270,12 +276,12 @@ impl TextBuffer {
         if !inserted.is_empty() {
             self.rope.insert(start, inserted);
         }
-
         let new_head = start + inserted.chars().count();
         self.cursor = Cursor::at(new_head);
         let cursor_after = self.cursor;
 
         self.highlighter.invalidate_from(edit_line);
+        self.revision = self.revision.wrapping_add(1);
         if self.ast.is_some() {
             self.ast_dirty = true;
         }
@@ -642,6 +648,7 @@ impl TextBuffer {
         }
         self.cursor = rec.cursor_before;
         self.highlighter.invalidate_from(edit_line);
+        self.revision = self.revision.wrapping_add(1);
         if self.ast.is_some() {
             self.ast_dirty = true;
         }
@@ -666,6 +673,7 @@ impl TextBuffer {
         }
         self.cursor = rec.cursor_after;
         self.highlighter.invalidate_from(edit_line);
+        self.revision = self.revision.wrapping_add(1);
         if self.ast.is_some() {
             self.ast_dirty = true;
         }
