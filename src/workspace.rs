@@ -4289,7 +4289,7 @@ impl FedWorkspace {
                     .when(
                         self.settings.show_sidebar && self.file_tree.root.is_some(),
                         |d| {
-                            let sw = self.settings.sidebar_width.round();
+                            let sw = self.responsive_panel_width(self.settings.sidebar_width);
                         let linked = !self.settings.independent_header_resize;
                         let seam_active =
                             self.resizing_sidebar || (linked && self.resizing_header);
@@ -4492,14 +4492,22 @@ impl FedWorkspace {
 }
 
 impl FedWorkspace {
+    fn responsive_panel_width(&self, raw: f32) -> f32 {
+        let max_w = self
+            .workspace_bounds
+            .get()
+            .map(|b| (f32::from(b.size.width) * 0.45).max(160.0))
+            .unwrap_or(520.0);
+        raw.min(max_w).round()
+    }
+
     fn render_top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &self.theme;
-        let header_w_f = if self.settings.independent_header_resize {
+        let header_w_f = self.responsive_panel_width(if self.settings.independent_header_resize {
             self.settings.header_width
         } else {
             self.settings.sidebar_width
-        }
-        .round();
+        });
         let header_width = px(header_w_f);
         let project_name = if self.file_tree.root.is_some() {
             self.file_tree.root_name.clone()
@@ -4788,7 +4796,7 @@ impl FedWorkspace {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &self.theme;
-        let width = px(self.settings.sidebar_width.round());
+        let width = px(self.responsive_panel_width(self.settings.sidebar_width));
         let active_path = self.active_buffer().and_then(|b| b.path.clone());
 
         let search_q = self.sidebar_search.trim().to_lowercase();

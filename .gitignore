@@ -1,4 +1,5 @@
 /target
+/installer/setup-ui/target
 *.exe
 *.pdb
 /dist

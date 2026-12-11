@@ -1,0 +1,891 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    App, AppContext, Bounds, Context, Image, ImageFormat, InteractiveElement, IntoElement,
+    MouseButton, ObjectFit, ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    WindowOptions, div, font, img, px, size, svg,
+};
+use std::borrow::Cow;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
+
+static FED_EXE_BYTES: &[u8] = include_bytes!("../../../target/release/fed.exe");
+
+fn fed_logo_image() -> Arc<Image> {
+    static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../../assets/fed-logo.png").to_vec(),
+        ))
+    })
+    .clone()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Welcome,
+    Options,
+    Installing,
+    Done,
+}
+
+struct FedInstaller {
+    stage: Stage,
+    install_dir: PathBuf,
+    add_to_path: bool,
+    create_desktop: bool,
+    register_context_menu: bool,
+    launch_after: bool,
+    progress: f32,
+    status_text: String,
+    current_file: String,
+    error_msg: Option<String>,
+}
+
+impl FedInstaller {
+    fn new() -> Self {
+        let local_app = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self {
+            stage: Stage::Welcome,
+            install_dir: local_app.join("Programs").join("Fed"),
+            add_to_path: true,
+            create_desktop: false,
+            register_context_menu: true,
+            launch_after: true,
+            progress: 0.0,
+            status_text: "Installing Fed...".to_string(),
+            current_file: "Preparing files...".to_string(),
+            error_msg: None,
+        }
+    }
+
+    fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self.install_dir.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut d = rfd::FileDialog::new();
+                    if start.exists() {
+                        d = d.set_directory(start);
+                    }
+                    d.pick_folder()
+                })
+                .await;
+            if let Some(p) = picked {
+                let target = if p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Fed")) {
+                    p
+                } else {
+                    p.join("Fed")
+                };
+                let _ = this.update(cx, |inst, cx| {
+                    inst.install_dir = target;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage = Stage::Installing;
+        self.progress = 0.22;
+        self.status_text = "Extracting files...".to_string();
+        self.current_file = "bin/fed.exe".to_string();
+        self.error_msg = None;
+        cx.notify();
+
+        let install_dir = self.install_dir.clone();
+        let install_dir2 = self.install_dir.clone();
+        let add_to_path = self.add_to_path;
+        let create_desktop = self.create_desktop;
+        let register_ctx = self.register_context_menu;
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res: Result<(), String> = cx
+                .background_executor()
+                .spawn(async move {
+                    fs::create_dir_all(&install_dir).map_err(|e| e.to_string())?;
+                    let exe_path = install_dir.join("fed.exe");
+                    fs::write(&exe_path, FED_EXE_BYTES).map_err(|e| e.to_string())?;
+                    Ok(())
+                })
+                .await;
+
+            if let Err(err) = res {
+                let _ = this.update(cx, |inst, cx| {
+                    inst.error_msg = Some(err);
+                    inst.stage = Stage::Options;
+                    cx.notify();
+                });
+                return;
+            }
+
+            let _ = this.update(cx, |inst, cx| {
+                inst.progress = 0.68;
+                inst.status_text = "Updating environment...".to_string();
+                inst.current_file = "Shortcuts, PATH & Context Menu".to_string();
+                cx.notify();
+            });
+
+            cx.background_executor()
+                .spawn(async move {
+                    let exe_path = install_dir2.join("fed.exe");
+                    let start_dir = std::env::var_os("APPDATA")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| install_dir2.clone())
+                        .join("Microsoft")
+                        .join("Windows")
+                        .join("Start Menu")
+                        .join("Programs");
+                    let start_lnk = start_dir.join("Fed.lnk");
+                    let desk_lnk = std::env::var_os("USERPROFILE")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| install_dir2.clone())
+                        .join("Desktop")
+                        .join("Fed.lnk");
+
+                    let ps_script = format!(
+                        r#"
+$ErrorActionPreference = "SilentlyContinue"
+$wsh = New-Object -ComObject WScript.Shell
+$s = $wsh.CreateShortcut('{start_lnk}')
+$s.TargetPath = '{exe}'
+$s.WorkingDirectory = '{dir}'
+$s.Description = 'Fed Code Editor'
+$s.Save()
+if ({desktop}) {{
+    $d = $wsh.CreateShortcut('{desk_lnk}')
+    $d.TargetPath = '{exe}'
+    $d.WorkingDirectory = '{dir}'
+    $d.Description = 'Fed Code Editor'
+    $d.Save()
+}}
+if ({add_path}) {{
+    $curPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (-not $curPath) {{ $curPath = '' }}
+    $parts = $curPath -split ';' | Where-Object {{ $_ -ne '' }}
+    if ($parts -notcontains '{dir}') {{
+        $newPath = ($parts + '{dir}') -join ';'
+        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+    }}
+}}
+if ({reg_ctx}) {{
+    New-Item -Path 'HKCU:\Software\Classes\*\shell\Fed' -Force | Out-Null
+    Set-ItemProperty -Path 'HKCU:\Software\Classes\*\shell\Fed' -Name '(Default)' -Value 'Open with Fed'
+    Set-ItemProperty -Path 'HKCU:\Software\Classes\*\shell\Fed' -Name 'Icon' -Value '{exe}'
+    New-Item -Path 'HKCU:\Software\Classes\*\shell\Fed\command' -Force | Out-Null
+    Set-ItemProperty -Path 'HKCU:\Software\Classes\*\shell\Fed\command' -Name '(Default)' -Value "`"{exe}`" `"%1`""
+    New-Item -Path 'HKCU:\Software\Classes\Directory\shell\Fed' -Force | Out-Null
+    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\shell\Fed' -Name '(Default)' -Value 'Open Folder with Fed'
+    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\shell\Fed' -Name 'Icon' -Value '{exe}'
+    New-Item -Path 'HKCU:\Software\Classes\Directory\shell\Fed\command' -Force | Out-Null
+    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\shell\Fed\command' -Name '(Default)' -Value "`"{exe}`" `"%V`""
+}}
+$un = '{dir}\uninstall.ps1'
+@"
+Remove-Item -Force -ErrorAction SilentlyContinue '{start_lnk}'
+Remove-Item -Force -ErrorAction SilentlyContinue '{desk_lnk}'
+Remove-Item -Path 'HKCU:\Software\Classes\*\shell\Fed' -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -Path 'HKCU:\Software\Classes\Directory\shell\Fed' -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fed' -Recurse -Force -ErrorAction SilentlyContinue
+Start-Process cmd -ArgumentList '/c timeout /t 2 >nul & rmdir /s /q "{dir}"' -WindowStyle Hidden
+"@ | Set-Content -Path $un -Encoding UTF8
+$rk = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fed'
+New-Item -Path $rk -Force | Out-Null
+Set-ItemProperty -Path $rk -Name 'DisplayName' -Value 'Fed'
+Set-ItemProperty -Path $rk -Name 'DisplayVersion' -Value '0.1.0'
+Set-ItemProperty -Path $rk -Name 'Publisher' -Value 'unt1tler'
+Set-ItemProperty -Path $rk -Name 'InstallLocation' -Value '{dir}'
+Set-ItemProperty -Path $rk -Name 'DisplayIcon' -Value '{exe}'
+Set-ItemProperty -Path $rk -Name 'UninstallString' -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$un`""
+"#,
+                        desktop = if create_desktop { "$true" } else { "$false" },
+                        add_path = if add_to_path { "$true" } else { "$false" },
+                        reg_ctx = if register_ctx { "$true" } else { "$false" },
+                        start_lnk = start_lnk.display().to_string().replace('\'', "''"),
+                        desk_lnk = desk_lnk.display().to_string().replace('\'', "''"),
+                        exe = exe_path.display().to_string().replace('\'', "''"),
+                        dir = install_dir2.display().to_string().replace('\'', "''"),
+                    );
+
+                    let mut cmd = Command::new("powershell.exe");
+                    cmd.args([
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        &ps_script,
+                    ]);
+                    #[cfg(target_os = "windows")]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        cmd.creation_flags(0x08000000);
+                    }
+                    let _ = cmd.status();
+                })
+                .await;
+
+            let _ = this.update(cx, |inst, cx| {
+                inst.progress = 1.0;
+                inst.status_text = "Finalizing...".to_string();
+                inst.current_file = "Done".to_string();
+                inst.stage = Stage::Done;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+fn emerald_switch(
+    id: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .w(px(36.0))
+        .h(px(20.0))
+        .rounded_full()
+        .p(px(2.0))
+        .bg(if enabled {
+            gpui::rgb(0x22c55e)
+        } else {
+            gpui::rgb(0x232327)
+        })
+        .flex()
+        .items_center()
+        .justify_end()
+        .when(!enabled, |d| d.justify_start())
+        .flex_shrink_0()
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(
+            div()
+                .w(px(16.0))
+                .h(px(16.0))
+                .rounded_full()
+                .bg(if enabled {
+                    gpui::white()
+                } else {
+                    gpui::Hsla::from(gpui::rgb(0xd4d4d8))
+                }),
+        )
+}
+
+impl Render for FedInstaller {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui_font = font("Inter");
+        let mono_font = font("JetBrains Mono");
+        let path_str = self.install_dir.display().to_string();
+        let pct_label = format!("{}%", (self.progress * 100.0).round() as usize);
+
+        div()
+            .size_full()
+            .bg(gpui::rgb(0x0e0e10))
+            .border_1()
+            .border_color(gpui::rgb(0x1c1c20))
+            .font(ui_font)
+            .text_color(gpui::rgb(0xe4e4e7))
+            .relative()
+            .flex()
+            .flex_col()
+            // Top Drag Strip + Flush Top-Right Window Controls
+            .child(
+                div()
+                    .h(px(28.0))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .window_control_area(WindowControlArea::Drag),
+                    )
+                    .child(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("setup-min")
+                                    .w(px(36.0))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(gpui::rgb(0x71717a))
+                                    .hover(|s| s.bg(gpui::rgba(0xffffff0f)).text_color(gpui::rgb(0xe4e4e7)))
+                                    .cursor_pointer()
+                                    .on_click(|_, window, _| window.minimize_window())
+                                    .child(
+                                        svg()
+                                            .data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="2" y1="6" x2="10" y2="6"/></svg>"#)
+                                            .size(px(10.0)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("setup-close")
+                                    .w(px(36.0))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(gpui::rgb(0x71717a))
+                                    .hover(|s| s.bg(gpui::rgb(0xe81123)).text_color(gpui::white()))
+                                    .cursor_pointer()
+                                    .on_click(|_, window, _| window.remove_window())
+                                    .child(
+                                        svg()
+                                            .data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>"#)
+                                            .size(px(10.0)),
+                                    ),
+                            ),
+                    ),
+            )
+            // STAGE 1: Logo + Title + Install Button
+            .when(self.stage == Stage::Welcome, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .px(px(24.0))
+                        .pb(px(26.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(20.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(
+                                    img(fed_logo_image())
+                                        .w(px(40.0))
+                                        .h(px(40.0))
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(34.0))
+                                        .line_height(px(36.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(gpui::rgb(0xf4f4f5))
+                                        .child("Fed"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("go-options-btn")
+                                .h(px(28.0))
+                                .px(px(22.0))
+                                .rounded(px(6.0))
+                                .bg(gpui::rgb(0xf4f4f5))
+                                .hover(|s| s.bg(gpui::white()))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(gpui::rgb(0x09090b))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.stage = Stage::Options;
+                                    cx.notify();
+                                }))
+                                .child("Install"),
+                        ),
+                )
+            })
+            // STAGE 2: Destination Folder & System Options
+            .when(self.stage == Stage::Options, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .px(px(20.0))
+                        .pt(px(2.0))
+                        .pb(px(18.0))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(14.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(gpui::rgb(0xa1a1aa))
+                                                .child("Destination Folder"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .h(px(28.0))
+                                                        .px(px(10.0))
+                                                        .rounded(px(6.0))
+                                                        .bg(gpui::rgb(0x09090b))
+                                                        .border_1()
+                                                        .border_color(gpui::rgb(0x1f1f24))
+                                                        .flex()
+                                                        .items_center()
+                                                        .font(mono_font.clone())
+                                                        .text_size(px(11.0))
+                                                        .text_color(gpui::rgb(0xd4d4d8))
+                                                        .truncate()
+                                                        .child(path_str.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("browse-btn")
+                                                        .h(px(28.0))
+                                                        .px(px(10.0))
+                                                        .rounded(px(6.0))
+                                                        .bg(gpui::rgb(0x161619))
+                                                        .hover(|s| s.bg(gpui::rgb(0x1e1e22)))
+                                                        .border_1()
+                                                        .border_color(gpui::rgb(0x232328))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_size(px(11.0))
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(gpui::rgb(0xe4e4e7))
+                                                        .flex_shrink_0()
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.pick_folder(window, cx);
+                                                        }))
+                                                        .child("Browse"),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                .text_color(gpui::rgb(0xececee))
+                                                                .child("Add to System PATH"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(10.5))
+                                                                .text_color(gpui::rgb(0x71717a))
+                                                                .truncate()
+                                                                .child("Run fed from terminal."),
+                                                        ),
+                                                )
+                                                .child(emerald_switch(
+                                                    "sw-path",
+                                                    self.add_to_path,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.add_to_path = !this.add_to_path;
+                                                        cx.notify();
+                                                    }),
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                .text_color(gpui::rgb(0xececee))
+                                                                .child("Create Desktop Shortcut"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(10.5))
+                                                                .text_color(gpui::rgb(0x71717a))
+                                                                .truncate()
+                                                                .child("Quick-launch icon on desktop."),
+                                                        ),
+                                                )
+                                                .child(emerald_switch(
+                                                    "sw-desk",
+                                                    self.create_desktop,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.create_desktop = !this.create_desktop;
+                                                        cx.notify();
+                                                    }),
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                .text_color(gpui::rgb(0xececee))
+                                                                .child("Register Context Menu"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(10.5))
+                                                                .text_color(gpui::rgb(0x71717a))
+                                                                .truncate()
+                                                                .child("Add \"Open with Fed\" option."),
+                                                        ),
+                                                )
+                                                .child(emerald_switch(
+                                                    "sw-ctx",
+                                                    self.register_context_menu,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.register_context_menu = !this.register_context_menu;
+                                                        cx.notify();
+                                                    }),
+                                                )),
+                                        ),
+                                )
+                                .when_some(self.error_msg.clone(), |col, err| {
+                                    col.child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(gpui::rgb(0xf87171))
+                                            .truncate()
+                                            .child(err),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .id("back-welcome-btn")
+                                        .h(px(26.0))
+                                        .px(px(8.0))
+                                        .rounded(px(6.0))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.0))
+                                        .text_color(gpui::rgb(0x71717a))
+                                        .hover(|s| s.text_color(gpui::rgb(0xe4e4e7)))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.stage = Stage::Welcome;
+                                            cx.notify();
+                                        }))
+                                        .child("Back"),
+                                )
+                                .child(
+                                    div()
+                                        .id("start-install-btn")
+                                        .h(px(26.0))
+                                        .px(px(14.0))
+                                        .rounded(px(6.0))
+                                        .bg(gpui::rgb(0xf4f4f5))
+                                        .hover(|s| s.bg(gpui::white()))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(gpui::rgb(0x09090b))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_install(window, cx);
+                                        }))
+                                        .child("Install"),
+                                ),
+                        ),
+                )
+            })
+            // STAGE 3: Installing Progress Bar
+            .when(self.stage == Stage::Installing, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .px(px(20.0))
+                        .pb(px(16.0))
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(gpui::rgb(0xececee))
+                                        .child(self.status_text.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .font(mono_font.clone())
+                                        .text_size(px(11.0))
+                                        .text_color(gpui::rgb(0x8e8e98))
+                                        .child(pct_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(6.0))
+                                .rounded_full()
+                                .bg(gpui::rgb(0x1a1a1e))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(self.progress))
+                                        .rounded_full()
+                                        .bg(gpui::rgb(0x22c55e)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font(mono_font.clone())
+                                .text_size(px(10.5))
+                                .text_color(gpui::rgb(0x6b6b73))
+                                .truncate()
+                                .child(self.current_file.clone()),
+                        ),
+                )
+            })
+            // STAGE 4: Successfully Installed
+            .when(self.stage == Stage::Done, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .px(px(20.0))
+                        .pt(px(8.0))
+                        .pb(px(18.0))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .w(px(16.0))
+                                                        .h(px(16.0))
+                                                        .rounded_full()
+                                                        .bg(gpui::rgba(0x22c55e26))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_color(gpui::rgb(0x22c55e))
+                                                        .child(
+                                                            svg()
+                                                                .data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/></svg>"#)
+                                                                .size(px(11.0)),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(14.0))
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(gpui::rgb(0xf4f4f5))
+                                                        .child("Fed has been installed"),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .pl(px(24.0))
+                                                .font(mono_font)
+                                                .text_size(px(10.5))
+                                                .text_color(gpui::rgb(0x6b6b73))
+                                                .truncate()
+                                                .child(path_str),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(gpui::rgb(0xececee))
+                                                .child("Launch Fed now"),
+                                        )
+                                        .child(emerald_switch(
+                                            "sw-launch",
+                                            self.launch_after,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.launch_after = !this.launch_after;
+                                                cx.notify();
+                                            }),
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .child(
+                                    div()
+                                        .id("finish-btn")
+                                        .h(px(26.0))
+                                        .px(px(14.0))
+                                        .rounded(px(6.0))
+                                        .bg(gpui::rgb(0xf4f4f5))
+                                        .hover(|s| s.bg(gpui::white()))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(gpui::rgb(0x09090b))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, window, _| {
+                                            if this.launch_after {
+                                                let _ = Command::new(this.install_dir.join("fed.exe")).spawn();
+                                            }
+                                            window.remove_window();
+                                        }))
+                                        .child("Finish"),
+                                ),
+                        ),
+                )
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, _| {})
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn strip_native_caption_buttons(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        WS_SYSMENU,
+    };
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let stripped = (WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) as isize;
+        let new_style = style & !stripped;
+        if new_style != style {
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+fn main() {
+    gpui_platform::application().run(|cx: &mut App| {
+        let _ = cx.text_system().add_fonts(vec![
+            Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-Regular.otf")),
+            Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-SemiBold.otf")),
+            Cow::Borrowed(include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf")),
+        ]);
+        let bounds = Bounds::centered(None, size(px(330.0), px(295.0)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Fed Setup".into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                window_background: WindowBackgroundAppearance::Opaque,
+                is_resizable: false,
+                focus: true,
+                show: true,
+                ..Default::default()
+            },
+            |window, cx| {
+                #[cfg(target_os = "windows")]
+                strip_native_caption_buttons(window);
+                cx.new(|_| FedInstaller::new())
+            },
+        )
+        .detach();
+        cx.activate(true);
+    });
+}

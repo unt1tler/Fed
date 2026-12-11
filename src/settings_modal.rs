@@ -6,9 +6,21 @@ use crate::settings::{
 use crate::theme::{ThemePalette, list_available_themes};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    AnyElement, Context, Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
+use std::sync::{Arc, OnceLock};
+
+fn fed_logo_image() -> Arc<Image> {
+    static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/fed-logo.png").to_vec(),
+        ))
+    })
+    .clone()
+}
 
 pub const FONT_PRESETS: &[&str] = &[
     "Consolas",
@@ -392,6 +404,27 @@ pub fn render_settings_modal<V: 'static>(
                                         );
                                     }),
                                 )),
+                        )
+                        .child(
+                            div()
+                                .pt(px(8.0))
+                                .px(px(6.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .opacity(0.65)
+                                .child(
+                                    img(fed_logo_image())
+                                        .w(px(15.0))
+                                        .h(px(15.0))
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(gpui::rgb(0x8e8e93))
+                                        .child("Fed · 0.1.0"),
+                                ),
                         ),
                 )
                 .child(
