@@ -799,62 +799,56 @@ impl Render for FedInstaller {
                         .justify_between()
                         .child(
                             div()
+                                .w_full()
                                 .flex()
                                 .flex_col()
-                                .gap(px(16.0))
+                                .items_center()
+                                .gap(px(10.0))
                                 .child(
                                     div()
+                                        .w_full()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(4.0))
+                                        .items_center()
+                                        .gap(px(6.0))
                                         .child(
                                             div()
+                                                .w(px(58.0))
+                                                .h(px(58.0))
+                                                .rounded_full()
+                                                .bg(gpui::rgba(0x22c55e26))
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    div()
-                                                        .w(px(16.0))
-                                                        .h(px(16.0))
-                                                        .rounded_full()
-                                                        .bg(gpui::rgba(0x22c55e26))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .text_color(gpui::rgb(0x22c55e))
-                                                        .child(
-                                                            canvas(
-                                                                |_, _, _| {},
-                                                                |bounds, _, window, _| {
-                                                                    let mut pb = PathBuilder::stroke(px(1.8));
-                                                                    let w = bounds.size.width;
-                                                                    let h = bounds.size.height;
-                                                                    pb.move_to(point(bounds.origin.x + w * 0.2, bounds.origin.y + h * 0.54));
-                                                                    pb.line_to(point(bounds.origin.x + w * 0.42, bounds.origin.y + h * 0.76));
-                                                                    pb.line_to(point(bounds.origin.x + w * 0.82, bounds.origin.y + h * 0.28));
-                                                                    if let Ok(path) = pb.build() {
-                                                                        window.paint_path(path, gpui::rgb(0x22c55e));
-                                                                    }
-                                                                },
-                                                            )
-                                                            .w(px(11.0))
-                                                            .h(px(11.0)),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(14.0))
-                                                        .font_weight(gpui::FontWeight::NORMAL)
-                                                        .text_color(gpui::rgb(0xf4f4f5))
-                                                        .child("Fed has been installed"),
-                                                ),
+                                                .justify_center()
+                                                .child(canvas(
+                                                    |_, _, _| {},
+                                                    |bounds, _, window, _| {
+                                                        let mut pb = PathBuilder::stroke(px(4.5));
+                                                        let w = bounds.size.width;
+                                                        let h = bounds.size.height;
+                                                        pb.move_to(point(bounds.origin.x + w * 0.16, bounds.origin.y + h * 0.53));
+                                                        pb.line_to(point(bounds.origin.x + w * 0.41, bounds.origin.y + h * 0.77));
+                                                        pb.line_to(point(bounds.origin.x + w * 0.85, bounds.origin.y + h * 0.25));
+                                                        if let Ok(path) = pb.build() {
+                                                            window.paint_path(path, gpui::rgb(0x22c55e));
+                                                        }
+                                                    },
+                                                ).w(px(34.0)).h(px(34.0))),
                                         )
                                         .child(
                                             div()
-                                                .pl(px(24.0))
+                                                .text_size(px(14.0))
+                                                .font_weight(gpui::FontWeight::NORMAL)
+                                                .text_color(gpui::rgb(0xf4f4f5))
+                                                .child("Fed has been installed successfully"),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
                                                 .font(mono_font)
                                                 .text_size(px(10.5))
                                                 .text_color(gpui::rgb(0x6b6b73))
+                                                .text_center()
                                                 .truncate()
                                                 .child(path_str),
                                         ),
@@ -863,29 +857,54 @@ impl Render for FedInstaller {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .justify_between()
+                                        .justify_center()
+                                        .gap(px(8.0))
+                                        .cursor_pointer()
+                                        .id("launch-fed-check")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.launch_after = !this.launch_after;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .w(px(16.0))
+                                                .h(px(16.0))
+                                                .rounded(px(4.0))
+                                                .border_1()
+                                                .border_color(if self.launch_after { gpui::rgb(0x22c55e) } else { gpui::rgb(0x52525b) })
+                                                .bg(if self.launch_after { gpui::rgb(0x22c55e) } else { gpui::rgb(0x232327) })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .when(self.launch_after, |d| d.child(canvas(
+                                                    |_, _, _| {},
+                                                    |bounds, _, window, _| {
+                                                        let mut pb = PathBuilder::stroke(px(1.8));
+                                                        let w = bounds.size.width;
+                                                        let h = bounds.size.height;
+                                                        pb.move_to(point(bounds.origin.x + w * 0.16, bounds.origin.y + h * 0.53));
+                                                        pb.line_to(point(bounds.origin.x + w * 0.41, bounds.origin.y + h * 0.77));
+                                                        pb.line_to(point(bounds.origin.x + w * 0.85, bounds.origin.y + h * 0.25));
+                                                        if let Ok(path) = pb.build() {
+                                                            window.paint_path(path, gpui::white());
+                                                        }
+                                                    },
+                                                ).w(px(11.0)).h(px(11.0)))),
+                                        )
                                         .child(
                                             div()
                                                 .text_size(px(12.0))
                                                 .font_weight(gpui::FontWeight::NORMAL)
                                                 .text_color(gpui::rgb(0xececee))
                                                 .child("Launch Fed now"),
-                                        )
-                                        .child(emerald_switch(
-                                            "sw-launch",
-                                            self.launch_after,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.launch_after = !this.launch_after;
-                                                cx.notify();
-                                            }),
-                                        )),
+                                        ),
                                 ),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .justify_end()
+                                .justify_center()
                                 .child(
                                     div()
                                         .id("finish-btn")
