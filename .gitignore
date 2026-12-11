@@ -1,0 +1,8 @@
+/target
+*.exe
+*.pdb
+/dist
+smoke_err.txt
+minimal_dark_ide_ui.html
+oriel-recovered/
+.fed/
