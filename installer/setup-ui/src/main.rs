@@ -3,9 +3,9 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, Context, Image, ImageFormat, InteractiveElement, IntoElement,
-    MouseButton, ObjectFit, ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage,
-    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowOptions, div, font, img, px, size, svg,
+    MouseButton, ObjectFit, ParentElement, PathBuilder, Render, StatefulInteractiveElement, Styled,
+    StyledImage, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowOptions, canvas, div, font, img, point, px, size,
 };
 use std::borrow::Cow;
 use std::fs;
@@ -188,6 +188,15 @@ if ({reg_ctx}) {{
     Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\shell\Fed' -Name 'Icon' -Value '{exe}'
     New-Item -Path 'HKCU:\Software\Classes\Directory\shell\Fed\command' -Force | Out-Null
     Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\shell\Fed\command' -Name '(Default)' -Value "`"{exe}`" `"%V`""
+    New-Item -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed' -Force | Out-Null
+    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed' -Name '(Default)' -Value 'Open Folder with Fed'
+    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed' -Name 'Icon' -Value '{exe}'
+    New-Item -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed\command' -Force | Out-Null
+    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed\command' -Name '(Default)' -Value "`"{exe}`" `"%V`""
+    New-Item -Path 'HKCU:\Software\Classes\Applications\fed.exe' -Force | Out-Null
+    Set-ItemProperty -Path 'HKCU:\Software\Classes\Applications\fed.exe' -Name 'FriendlyAppName' -Value 'Fed'
+    New-Item -Path 'HKCU:\Software\Classes\Applications\fed.exe\shell\open\command' -Force | Out-Null
+    Set-ItemProperty -Path 'HKCU:\Software\Classes\Applications\fed.exe\shell\open\command' -Name '(Default)' -Value "`"{exe}`" `"%1`""
 }}
 $un = '{dir}\uninstall.ps1'
 @"
@@ -195,6 +204,8 @@ Remove-Item -Force -ErrorAction SilentlyContinue '{start_lnk}'
 Remove-Item -Force -ErrorAction SilentlyContinue '{desk_lnk}'
 Remove-Item -Path 'HKCU:\Software\Classes\*\shell\Fed' -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Path 'HKCU:\Software\Classes\Directory\shell\Fed' -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed' -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -Path 'HKCU:\Software\Classes\Applications\fed.exe' -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fed' -Recurse -Force -ErrorAction SilentlyContinue
 Start-Process cmd -ArgumentList '/c timeout /t 2 >nul & rmdir /s /q "{dir}"' -WindowStyle Hidden
 "@ | Set-Content -Path $un -Encoding UTF8
@@ -333,9 +344,20 @@ impl Render for FedInstaller {
                                     .cursor_pointer()
                                     .on_click(|_, window, _| window.minimize_window())
                                     .child(
-                                        svg()
-                                            .data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="2" y1="6" x2="10" y2="6"/></svg>"#)
-                                            .size(px(10.0)),
+                                        canvas(
+                                            |_, _, _| {},
+                                            |bounds, _, window, _| {
+                                                let mut pb = PathBuilder::stroke(px(1.3));
+                                                let y = bounds.origin.y + bounds.size.height * 0.5;
+                                                pb.move_to(point(bounds.origin.x + px(1.5), y));
+                                                pb.line_to(point(bounds.origin.x + bounds.size.width - px(1.5), y));
+                                                if let Ok(path) = pb.build() {
+                                                    window.paint_path(path, gpui::rgb(0xa1a1aa));
+                                                }
+                                            },
+                                        )
+                                        .w(px(11.0))
+                                        .h(px(11.0)),
                                     ),
                             )
                             .child(
@@ -351,9 +373,29 @@ impl Render for FedInstaller {
                                     .cursor_pointer()
                                     .on_click(|_, window, _| window.remove_window())
                                     .child(
-                                        svg()
-                                            .data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>"#)
-                                            .size(px(10.0)),
+                                        canvas(
+                                            |_, _, _| {},
+                                            |bounds, _, window, _| {
+                                                let x0 = bounds.origin.x + px(2.0);
+                                                let y0 = bounds.origin.y + px(2.0);
+                                                let x1 = bounds.origin.x + bounds.size.width - px(2.0);
+                                                let y1 = bounds.origin.y + bounds.size.height - px(2.0);
+                                                let mut pb1 = PathBuilder::stroke(px(1.3));
+                                                pb1.move_to(point(x0, y0));
+                                                pb1.line_to(point(x1, y1));
+                                                if let Ok(p1) = pb1.build() {
+                                                    window.paint_path(p1, gpui::rgb(0xa1a1aa));
+                                                }
+                                                let mut pb2 = PathBuilder::stroke(px(1.3));
+                                                pb2.move_to(point(x1, y0));
+                                                pb2.line_to(point(x0, y1));
+                                                if let Ok(p2) = pb2.build() {
+                                                    window.paint_path(p2, gpui::rgb(0xa1a1aa));
+                                                }
+                                            },
+                                        )
+                                        .w(px(11.0))
+                                        .h(px(11.0)),
                                     ),
                             ),
                     ),
@@ -377,8 +419,8 @@ impl Render for FedInstaller {
                                 .gap(px(12.0))
                                 .child(
                                     img(fed_logo_image())
-                                        .w(px(40.0))
-                                        .h(px(40.0))
+                                        .w(px(46.0))
+                                        .h(px(46.0))
                                         .object_fit(ObjectFit::Contain),
                                 )
                                 .child(
@@ -742,9 +784,22 @@ impl Render for FedInstaller {
                                                         .justify_center()
                                                         .text_color(gpui::rgb(0x22c55e))
                                                         .child(
-                                                            svg()
-                                                                .data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/></svg>"#)
-                                                                .size(px(11.0)),
+                                                            canvas(
+                                                                |_, _, _| {},
+                                                                |bounds, _, window, _| {
+                                                                    let mut pb = PathBuilder::stroke(px(1.8));
+                                                                    let w = bounds.size.width;
+                                                                    let h = bounds.size.height;
+                                                                    pb.move_to(point(bounds.origin.x + w * 0.2, bounds.origin.y + h * 0.54));
+                                                                    pb.line_to(point(bounds.origin.x + w * 0.42, bounds.origin.y + h * 0.76));
+                                                                    pb.line_to(point(bounds.origin.x + w * 0.82, bounds.origin.y + h * 0.28));
+                                                                    if let Ok(path) = pb.build() {
+                                                                        window.paint_path(path, gpui::rgb(0x22c55e));
+                                                                    }
+                                                                },
+                                                            )
+                                                            .w(px(11.0))
+                                                            .h(px(11.0)),
                                                         ),
                                                 )
                                                 .child(

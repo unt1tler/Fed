@@ -412,11 +412,11 @@ pub fn render_settings_modal<V: 'static>(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .opacity(0.65)
+                                .opacity(0.75)
                                 .child(
                                     img(fed_logo_image())
-                                        .w(px(15.0))
-                                        .h(px(15.0))
+                                        .w(px(18.0))
+                                        .h(px(18.0))
                                         .object_fit(ObjectFit::Contain),
                                 )
                                 .child(
