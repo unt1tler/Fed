@@ -36,7 +36,7 @@ Start-Process cmd -ArgumentList '/c timeout /t 2 >nul & rmdir /s /q "$installDir
 $regKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fed"
 New-Item -Path $regKey -Force | Out-Null
 Set-ItemProperty -Path $regKey -Name "DisplayName" -Value "Fed"
-Set-ItemProperty -Path $regKey -Name "DisplayVersion" -Value "0.1.0"
+Set-ItemProperty -Path $regKey -Name "DisplayVersion" -Value "0.1.1"
 Set-ItemProperty -Path $regKey -Name "Publisher" -Value "unt1tler"
 Set-ItemProperty -Path $regKey -Name "InstallLocation" -Value $installDir
 Set-ItemProperty -Path $regKey -Name "DisplayIcon" -Value $exeDst

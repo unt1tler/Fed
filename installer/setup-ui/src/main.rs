@@ -34,6 +34,268 @@ enum Stage {
     Done,
 }
 
+#[derive(Clone)]
+enum UninstallStage {
+    Confirm,
+    Removing,
+    Done,
+    Error(String),
+}
+
+struct FedUninstaller {
+    stage: UninstallStage,
+    install_dir: PathBuf,
+}
+
+impl FedUninstaller {
+    fn new() -> Self {
+        Self {
+            stage: UninstallStage::Confirm,
+            install_dir: std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(PathBuf::from))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(&self.stage, UninstallStage::Confirm) {
+            return;
+        }
+        self.stage = UninstallStage::Removing;
+        cx.notify();
+
+        let install_dir = self.install_dir.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { remove_fed_installation(&install_dir) })
+                .await;
+            let _ = this.update(cx, |uninstaller, cx| {
+                uninstaller.stage = match result {
+                    Ok(()) => UninstallStage::Done,
+                    Err(err) => UninstallStage::Error(err),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+fn remove_fed_installation(install_dir: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    let app_data = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| install_dir.to_path_buf());
+    let start_menu = app_data
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs")
+        .join("Fed.lnk");
+    let desktop = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| install_dir.to_path_buf())
+        .join("Desktop")
+        .join("Fed.lnk");
+    let _ = fs::remove_file(start_menu);
+    let _ = fs::remove_file(desktop);
+
+    let run_reg = |args: &[&str]| {
+        let _ = Command::new("reg.exe")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .status();
+    };
+
+    let dir = install_dir.display().to_string();
+    if let Ok(output) = Command::new("reg.exe")
+        .args(["query", r"HKCU\Environment", "/v", "Path"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .output()
+    {
+        let text = String::from_utf8_lossy(&output.stdout);
+        if let Some(line) = text.lines().find(|line| line.contains("REG_") && line.contains("Path"))
+            && let Some((_, value)) = line.split_once("REG_EXPAND_SZ").or_else(|| line.split_once("REG_SZ"))
+        {
+            let remaining = value
+                .trim()
+                .split(';')
+                .filter(|entry| !entry.trim().trim_matches('"').eq_ignore_ascii_case(&dir))
+                .collect::<Vec<_>>()
+                .join(";");
+            run_reg(&[
+                "add",
+                r"HKCU\Environment",
+                "/v",
+                "Path",
+                "/t",
+                "REG_EXPAND_SZ",
+                "/d",
+                &remaining,
+                "/f",
+            ]);
+        }
+    }
+
+    for key in [
+        r"HKCU\Software\Classes\*\shell\Fed",
+        r"HKCU\Software\Classes\Directory\shell\Fed",
+        r"HKCU\Software\Classes\Directory\Background\shell\Fed",
+        r"HKCU\Software\Classes\Applications\fed.exe",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fed",
+    ] {
+        run_reg(&["delete", key, "/f"]);
+    }
+
+    let quoted_dir = format!("\"{}\"", dir);
+    let cleanup = format!("timeout /t 2 /nobreak >nul & rmdir /s /q {quoted_dir}");
+    Command::new("cmd.exe")
+        .args(["/D", "/C", &cleanup])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .spawn()
+        .map_err(|err| format!("Fed’s settings and shortcuts were removed, but its files could not be scheduled for removal: {err}"))?;
+
+    Ok(())
+}
+
+impl Render for FedUninstaller {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (title, message, button_label) = match &self.stage {
+            UninstallStage::Confirm => ("Uninstall Fed?", "Fed and its shortcuts will be removed from this device.", "Uninstall"),
+            UninstallStage::Removing => ("Removing Fed…", "Removing Fed and its Windows settings.", "Removing…"),
+            UninstallStage::Done => ("Fed was uninstalled", "Fed has been removed from this device.", "Close"),
+            UninstallStage::Error(error) => ("Could not finish uninstalling", error.as_str(), "Close"),
+        };
+        let is_confirm = matches!(&self.stage, UninstallStage::Confirm);
+        let is_done = matches!(&self.stage, UninstallStage::Done | UninstallStage::Error(_));
+
+        div()
+            .size_full()
+            .bg(gpui::rgb(0x0e0e10))
+            .border_1()
+            .border_color(gpui::rgb(0x1c1c20))
+            .font(font("Inter"))
+            .text_color(gpui::rgb(0xe4e4e7))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(28.0))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .window_control_area(WindowControlArea::Drag),
+                    )
+                    .child(
+                        div()
+                            .id("uninstall-close")
+                            .w(px(36.0))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(17.0))
+                            .text_color(gpui::rgb(0xa1a1aa))
+                            .hover(|s| s.bg(gpui::rgb(0xe81123)).text_color(gpui::white()))
+                            .cursor_pointer()
+                            .on_click(|_, window, _| window.remove_window())
+                            .child("×"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .px(px(24.0))
+                    .pb(px(22.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(17.0))
+                                    .text_color(gpui::rgb(0xf4f4f5))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(280.0))
+                                    .text_size(px(12.0))
+                                    .text_color(gpui::rgb(0xa1a1aa))
+                                    .text_center()
+                                    .child(message.to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(10.0))
+                            .when(is_confirm, |d| {
+                                d.child(
+                                    div()
+                                        .id("keep-fed")
+                                        .h(px(30.0))
+                                        .px(px(12.0))
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(gpui::rgb(0x3f3f46))
+                                        .hover(|s| s.bg(gpui::rgb(0x232327)))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.0))
+                                        .cursor_pointer()
+                                        .on_click(|_, window, _| window.remove_window())
+                                        .child("Keep Fed"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("uninstall-action")
+                                    .h(px(30.0))
+                                    .px(px(14.0))
+                                    .rounded(px(6.0))
+                                    .bg(if is_confirm { gpui::rgb(0xf4f4f5) } else { gpui::rgb(0x232327) })
+                                    .hover(|s| if is_confirm { s.bg(gpui::white()) } else { s })
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui::FontWeight::NORMAL)
+                                    .text_color(if is_confirm { gpui::rgb(0x09090b) } else { gpui::rgb(0xe4e4e7) })
+                                    .cursor_pointer()
+                                    .when(is_confirm, |d| d.on_click(cx.listener(|this, _, window, cx| this.uninstall(window, cx))) )
+                                    .when(is_done, |d| d.on_click(|_, window, _| window.remove_window()))
+                                    .child(button_label),
+                            ),
+                    ),
+            )
+    }
+}
+
 struct FedInstaller {
     stage: Stage,
     install_dir: PathBuf,
@@ -115,6 +377,9 @@ impl FedInstaller {
                     fs::create_dir_all(&install_dir).map_err(|e| e.to_string())?;
                     let exe_path = install_dir.join("fed.exe");
                     fs::write(&exe_path, FED_EXE_BYTES).map_err(|e| e.to_string())?;
+                    let uninstaller_path = install_dir.join("fed-uninstaller.exe");
+                    let this_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                    fs::copy(this_exe, &uninstaller_path).map_err(|e| e.to_string())?;
                     Ok(())
                 })
                 .await;
@@ -239,29 +504,11 @@ impl FedInstaller {
                             reg_set(r"HKCU\Software\Classes\Applications\fed.exe\shell\open\command", None, "REG_SZ", &cmd_file);
                         }
 
-                        let un_path = install_dir2.join("uninstall.ps1");
-                        let un_script = format!(
-                            "Remove-Item -Force -ErrorAction SilentlyContinue '{start}'\n\
-                             Remove-Item -Force -ErrorAction SilentlyContinue '{desk}'\n\
-                             Remove-Item -Path 'HKCU:\\Software\\Classes\\*\\shell\\Fed' -Recurse -Force -ErrorAction SilentlyContinue\n\
-                             Remove-Item -Path 'HKCU:\\Software\\Classes\\Directory\\shell\\Fed' -Recurse -Force -ErrorAction SilentlyContinue\n\
-                             Remove-Item -Path 'HKCU:\\Software\\Classes\\Directory\\Background\\shell\\Fed' -Recurse -Force -ErrorAction SilentlyContinue\n\
-                             Remove-Item -Path 'HKCU:\\Software\\Classes\\Applications\\fed.exe' -Recurse -Force -ErrorAction SilentlyContinue\n\
-                             Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Fed' -Recurse -Force -ErrorAction SilentlyContinue\n\
-                             Start-Process cmd -ArgumentList '/c timeout /t 2 >nul & rmdir /s /q \"{dir}\"' -WindowStyle Hidden\n",
-                            start = start_lnk.display().to_string().replace('\'', "''"),
-                            desk = desk_lnk.display().to_string().replace('\'', "''"),
-                            dir = dir_s,
-                        );
-                        let _ = fs::write(&un_path, un_script);
-
-                        let un_cmd = format!(
-                            "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"",
-                            un_path.display()
-                        );
+                        let uninstaller_path = install_dir2.join("fed-uninstaller.exe");
+                        let un_cmd = format!("\"{}\" --uninstall", uninstaller_path.display());
                         let rk = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fed";
                         reg_set(rk, Some("DisplayName"), "REG_SZ", "Fed");
-                        reg_set(rk, Some("DisplayVersion"), "REG_SZ", "0.1.0");
+                        reg_set(rk, Some("DisplayVersion"), "REG_SZ", "0.1.1");
                         reg_set(rk, Some("Publisher"), "REG_SZ", "unt1tler");
                         reg_set(rk, Some("InstallLocation"), "REG_SZ", &dir_s);
                         reg_set(rk, Some("DisplayIcon"), "REG_SZ", &exe_s);
@@ -792,7 +1039,7 @@ impl Render for FedInstaller {
                     div()
                         .flex_1()
                         .px(px(20.0))
-                        .pt(px(8.0))
+                        .pt(px(52.0))
                         .pb(px(18.0))
                         .flex()
                         .flex_col()
@@ -971,33 +1218,49 @@ fn strip_native_caption_buttons(window: &Window) {
 }
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
+    let uninstall_mode = std::env::args().any(|arg| arg == "--uninstall");
+    gpui_platform::application().run(move |cx: &mut App| {
         let _ = cx.text_system().add_fonts(vec![
             Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-Regular.otf")),
             Cow::Borrowed(include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf")),
         ]);
-        let bounds = Bounds::centered(None, size(px(330.0), px(295.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Fed Setup".into()),
-                    appears_transparent: true,
-                    traffic_light_position: None,
-                }),
-                window_background: WindowBackgroundAppearance::Opaque,
-                is_resizable: false,
-                focus: true,
-                show: true,
-                ..Default::default()
+        let bounds = Bounds::centered(
+            None,
+            if uninstall_mode {
+                size(px(360.0), px(220.0))
+            } else {
+                size(px(330.0), px(295.0))
             },
-            |window, cx| {
+            cx,
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(if uninstall_mode { "Uninstall Fed" } else { "Fed Setup" }.into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            window_background: WindowBackgroundAppearance::Opaque,
+            is_resizable: false,
+            focus: true,
+            show: true,
+            ..Default::default()
+        };
+        if uninstall_mode {
+            cx.open_window(options, |window, cx| {
+                #[cfg(target_os = "windows")]
+                strip_native_caption_buttons(window);
+                cx.new(|_| FedUninstaller::new())
+            })
+            .detach();
+        } else {
+            cx.open_window(options, |window, cx| {
                 #[cfg(target_os = "windows")]
                 strip_native_caption_buttons(window);
                 cx.new(|_| FedInstaller::new())
-            },
-        )
-        .detach();
+            })
+            .detach();
+        }
         cx.activate(true);
     });
 }
