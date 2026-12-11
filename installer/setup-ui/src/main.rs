@@ -10,7 +10,7 @@ use gpui::{
 use std::borrow::Cow;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 
 static FED_EXE_BYTES: &[u8] = include_bytes!("../../../target/release/fed.exe");
@@ -138,6 +138,43 @@ impl FedInstaller {
             cx.background_executor()
                 .spawn(async move {
                     let exe_path = install_dir2.join("fed.exe");
+                    let exe_s = exe_path.display().to_string();
+                    let dir_s = install_dir2.display().to_string();
+
+                    #[cfg(target_os = "windows")]
+                    let run_hidden = |prog: &str, args: &[&str]| {
+                        use std::os::windows::process::CommandExt;
+                        let mut cmd = Command::new(prog);
+                        cmd.args(args)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .creation_flags(0x08000000);
+                        if let Ok(mut child) = cmd.spawn() {
+                            let start = std::time::Instant::now();
+                            loop {
+                                match child.try_wait() {
+                                    Ok(Some(_)) => break,
+                                    Ok(None) if start.elapsed().as_secs() >= 4 => {
+                                        let _ = child.kill();
+                                        let _ = child.wait();
+                                        break;
+                                    }
+                                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                    };
+
+                    #[cfg(target_os = "windows")]
+                    let reg_set = |key: &str, name: Option<&str>, ty: &str, val: &str| {
+                        match name {
+                            Some(n) => run_hidden("reg.exe", &["add", key, "/v", n, "/t", ty, "/d", val, "/f"]),
+                            None => run_hidden("reg.exe", &["add", key, "/ve", "/t", ty, "/d", val, "/f"]),
+                        }
+                    };
+
                     let start_dir = std::env::var_os("APPDATA")
                         .map(PathBuf::from)
                         .unwrap_or_else(|| install_dir2.clone())
@@ -145,6 +182,7 @@ impl FedInstaller {
                         .join("Windows")
                         .join("Start Menu")
                         .join("Programs");
+                    let _ = fs::create_dir_all(&start_dir);
                     let start_lnk = start_dir.join("Fed.lnk");
                     let desk_lnk = std::env::var_os("USERPROFILE")
                         .map(PathBuf::from)
@@ -152,97 +190,98 @@ impl FedInstaller {
                         .join("Desktop")
                         .join("Fed.lnk");
 
-                    let ps_script = format!(
-                        r#"
-$ErrorActionPreference = "SilentlyContinue"
-$wsh = New-Object -ComObject WScript.Shell
-$s = $wsh.CreateShortcut('{start_lnk}')
-$s.TargetPath = '{exe}'
-$s.WorkingDirectory = '{dir}'
-$s.Description = 'Fed Code Editor'
-$s.Save()
-if ({desktop}) {{
-    $d = $wsh.CreateShortcut('{desk_lnk}')
-    $d.TargetPath = '{exe}'
-    $d.WorkingDirectory = '{dir}'
-    $d.Description = 'Fed Code Editor'
-    $d.Save()
-}}
-if ({add_path}) {{
-    $curPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (-not $curPath) {{ $curPath = '' }}
-    $parts = $curPath -split ';' | Where-Object {{ $_ -ne '' }}
-    if ($parts -notcontains '{dir}') {{
-        $newPath = ($parts + '{dir}') -join ';'
-        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-    }}
-}}
-if ({reg_ctx}) {{
-    New-Item -Path 'HKCU:\Software\Classes\*\shell\Fed' -Force | Out-Null
-    Set-ItemProperty -Path 'HKCU:\Software\Classes\*\shell\Fed' -Name '(Default)' -Value 'Open with Fed'
-    Set-ItemProperty -Path 'HKCU:\Software\Classes\*\shell\Fed' -Name 'Icon' -Value '{exe}'
-    New-Item -Path 'HKCU:\Software\Classes\*\shell\Fed\command' -Force | Out-Null
-    Set-ItemProperty -Path 'HKCU:\Software\Classes\*\shell\Fed\command' -Name '(Default)' -Value "`"{exe}`" `"%1`""
-    New-Item -Path 'HKCU:\Software\Classes\Directory\shell\Fed' -Force | Out-Null
-    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\shell\Fed' -Name '(Default)' -Value 'Open Folder with Fed'
-    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\shell\Fed' -Name 'Icon' -Value '{exe}'
-    New-Item -Path 'HKCU:\Software\Classes\Directory\shell\Fed\command' -Force | Out-Null
-    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\shell\Fed\command' -Name '(Default)' -Value "`"{exe}`" `"%V`""
-    New-Item -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed' -Force | Out-Null
-    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed' -Name '(Default)' -Value 'Open Folder with Fed'
-    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed' -Name 'Icon' -Value '{exe}'
-    New-Item -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed\command' -Force | Out-Null
-    Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed\command' -Name '(Default)' -Value "`"{exe}`" `"%V`""
-    New-Item -Path 'HKCU:\Software\Classes\Applications\fed.exe' -Force | Out-Null
-    Set-ItemProperty -Path 'HKCU:\Software\Classes\Applications\fed.exe' -Name 'FriendlyAppName' -Value 'Fed'
-    New-Item -Path 'HKCU:\Software\Classes\Applications\fed.exe\shell\open\command' -Force | Out-Null
-    Set-ItemProperty -Path 'HKCU:\Software\Classes\Applications\fed.exe\shell\open\command' -Name '(Default)' -Value "`"{exe}`" `"%1`""
-}}
-$un = '{dir}\uninstall.ps1'
-@"
-Remove-Item -Force -ErrorAction SilentlyContinue '{start_lnk}'
-Remove-Item -Force -ErrorAction SilentlyContinue '{desk_lnk}'
-Remove-Item -Path 'HKCU:\Software\Classes\*\shell\Fed' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKCU:\Software\Classes\Directory\shell\Fed' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKCU:\Software\Classes\Directory\Background\shell\Fed' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKCU:\Software\Classes\Applications\fed.exe' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fed' -Recurse -Force -ErrorAction SilentlyContinue
-Start-Process cmd -ArgumentList '/c timeout /t 2 >nul & rmdir /s /q "{dir}"' -WindowStyle Hidden
-"@ | Set-Content -Path $un -Encoding UTF8
-$rk = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fed'
-New-Item -Path $rk -Force | Out-Null
-Set-ItemProperty -Path $rk -Name 'DisplayName' -Value 'Fed'
-Set-ItemProperty -Path $rk -Name 'DisplayVersion' -Value '0.1.0'
-Set-ItemProperty -Path $rk -Name 'Publisher' -Value 'unt1tler'
-Set-ItemProperty -Path $rk -Name 'InstallLocation' -Value '{dir}'
-Set-ItemProperty -Path $rk -Name 'DisplayIcon' -Value '{exe}'
-Set-ItemProperty -Path $rk -Name 'UninstallString' -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$un`""
-"#,
-                        desktop = if create_desktop { "$true" } else { "$false" },
-                        add_path = if add_to_path { "$true" } else { "$false" },
-                        reg_ctx = if register_ctx { "$true" } else { "$false" },
-                        start_lnk = start_lnk.display().to_string().replace('\'', "''"),
-                        desk_lnk = desk_lnk.display().to_string().replace('\'', "''"),
-                        exe = exe_path.display().to_string().replace('\'', "''"),
-                        dir = install_dir2.display().to_string().replace('\'', "''"),
-                    );
-
-                    let mut cmd = Command::new("powershell.exe");
-                    cmd.args([
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-WindowStyle",
-                        "Hidden",
-                        "-Command",
-                        &ps_script,
-                    ]);
                     #[cfg(target_os = "windows")]
                     {
-                        use std::os::windows::process::CommandExt;
-                        cmd.creation_flags(0x08000000);
+                        if add_to_path {
+                            use std::os::windows::process::CommandExt;
+                            let out = Command::new("reg.exe")
+                                .args(["query", r"HKCU\Environment", "/v", "Path"])
+                                .stdin(Stdio::null())
+                                .stderr(Stdio::null())
+                                .creation_flags(0x08000000)
+                                .output();
+                            let existing = out
+                                .ok()
+                                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                                .and_then(|txt| {
+                                    txt.lines()
+                                        .find(|l| l.contains("Path") && l.contains("REG_"))
+                                        .and_then(|l| l.split("REG_EXPAND_SZ").nth(1).or_else(|| l.split("REG_SZ").nth(1)))
+                                        .map(|v| v.trim().to_string())
+                                })
+                                .unwrap_or_default();
+                            let already = existing
+                                .split(';')
+                                .any(|p| p.trim().eq_ignore_ascii_case(&dir_s));
+                            if !already {
+                                let new_path = if existing.trim().is_empty() {
+                                    dir_s.clone()
+                                } else {
+                                    format!("{};{}", existing.trim_end_matches(';'), dir_s)
+                                };
+                                reg_set(r"HKCU\Environment", Some("Path"), "REG_EXPAND_SZ", &new_path);
+                            }
+                        }
+
+                        if register_ctx {
+                            let cmd_file = format!("\"{}\" \"%1\"", exe_s);
+                            let cmd_dir = format!("\"{}\" \"%V\"", exe_s);
+                            for (key, label, cmd) in [
+                                (r"HKCU\Software\Classes\*\shell\Fed", "Open with Fed", cmd_file.as_str()),
+                                (r"HKCU\Software\Classes\Directory\shell\Fed", "Open Folder with Fed", cmd_dir.as_str()),
+                                (r"HKCU\Software\Classes\Directory\Background\shell\Fed", "Open Folder with Fed", cmd_dir.as_str()),
+                            ] {
+                                reg_set(key, None, "REG_SZ", label);
+                                reg_set(key, Some("Icon"), "REG_SZ", &exe_s);
+                                reg_set(&format!("{key}\\command"), None, "REG_SZ", cmd);
+                            }
+                            reg_set(r"HKCU\Software\Classes\Applications\fed.exe", Some("FriendlyAppName"), "REG_SZ", "Fed");
+                            reg_set(r"HKCU\Software\Classes\Applications\fed.exe\shell\open\command", None, "REG_SZ", &cmd_file);
+                        }
+
+                        let un_path = install_dir2.join("uninstall.ps1");
+                        let un_script = format!(
+                            "Remove-Item -Force -ErrorAction SilentlyContinue '{start}'\n\
+                             Remove-Item -Force -ErrorAction SilentlyContinue '{desk}'\n\
+                             Remove-Item -Path 'HKCU:\\Software\\Classes\\*\\shell\\Fed' -Recurse -Force -ErrorAction SilentlyContinue\n\
+                             Remove-Item -Path 'HKCU:\\Software\\Classes\\Directory\\shell\\Fed' -Recurse -Force -ErrorAction SilentlyContinue\n\
+                             Remove-Item -Path 'HKCU:\\Software\\Classes\\Directory\\Background\\shell\\Fed' -Recurse -Force -ErrorAction SilentlyContinue\n\
+                             Remove-Item -Path 'HKCU:\\Software\\Classes\\Applications\\fed.exe' -Recurse -Force -ErrorAction SilentlyContinue\n\
+                             Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Fed' -Recurse -Force -ErrorAction SilentlyContinue\n\
+                             Start-Process cmd -ArgumentList '/c timeout /t 2 >nul & rmdir /s /q \"{dir}\"' -WindowStyle Hidden\n",
+                            start = start_lnk.display().to_string().replace('\'', "''"),
+                            desk = desk_lnk.display().to_string().replace('\'', "''"),
+                            dir = dir_s,
+                        );
+                        let _ = fs::write(&un_path, un_script);
+
+                        let un_cmd = format!(
+                            "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"",
+                            un_path.display()
+                        );
+                        let rk = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fed";
+                        reg_set(rk, Some("DisplayName"), "REG_SZ", "Fed");
+                        reg_set(rk, Some("DisplayVersion"), "REG_SZ", "0.1.0");
+                        reg_set(rk, Some("Publisher"), "REG_SZ", "unt1tler");
+                        reg_set(rk, Some("InstallLocation"), "REG_SZ", &dir_s);
+                        reg_set(rk, Some("DisplayIcon"), "REG_SZ", &exe_s);
+                        reg_set(rk, Some("UninstallString"), "REG_SZ", &un_cmd);
+
+                        let ps_shortcuts = format!(
+                            "$wsh = New-Object -ComObject WScript.Shell; \
+                             $s = $wsh.CreateShortcut('{start}'); $s.TargetPath = '{exe}'; $s.WorkingDirectory = '{dir}'; $s.Description = 'Fed Code Editor'; $s.Save(); \
+                             if ({desktop}) {{ $d = $wsh.CreateShortcut('{desk}'); $d.TargetPath = '{exe}'; $d.WorkingDirectory = '{dir}'; $d.Description = 'Fed Code Editor'; $d.Save() }}",
+                            start = start_lnk.display().to_string().replace('\'', "''"),
+                            desk = desk_lnk.display().to_string().replace('\'', "''"),
+                            exe = exe_s.replace('\'', "''"),
+                            dir = dir_s.replace('\'', "''"),
+                            desktop = if create_desktop { "$true" } else { "$false" },
+                        );
+                        run_hidden(
+                            "powershell.exe",
+                            &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", &ps_shortcuts],
+                        );
                     }
-                    let _ = cmd.status();
                 })
                 .await;
 
@@ -427,7 +466,7 @@ impl Render for FedInstaller {
                                     div()
                                         .text_size(px(34.0))
                                         .line_height(px(36.0))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .font_weight(gpui::FontWeight::NORMAL)
                                         .text_color(gpui::rgb(0xf4f4f5))
                                         .child("Fed"),
                                 ),
@@ -444,7 +483,7 @@ impl Render for FedInstaller {
                                 .items_center()
                                 .justify_center()
                                 .text_size(px(12.0))
-                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .font_weight(gpui::FontWeight::NORMAL)
                                 .text_color(gpui::rgb(0x09090b))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -479,7 +518,7 @@ impl Render for FedInstaller {
                                         .child(
                                             div()
                                                 .text_size(px(11.5))
-                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .font_weight(gpui::FontWeight::NORMAL)
                                                 .text_color(gpui::rgb(0xa1a1aa))
                                                 .child("Destination Folder"),
                                         )
@@ -520,7 +559,7 @@ impl Render for FedInstaller {
                                                         .items_center()
                                                         .justify_center()
                                                         .text_size(px(11.0))
-                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .font_weight(gpui::FontWeight::NORMAL)
                                                         .text_color(gpui::rgb(0xe4e4e7))
                                                         .flex_shrink_0()
                                                         .cursor_pointer()
@@ -548,7 +587,7 @@ impl Render for FedInstaller {
                                                         .child(
                                                             div()
                                                                 .text_size(px(12.0))
-                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                .font_weight(gpui::FontWeight::NORMAL)
                                                                 .text_color(gpui::rgb(0xececee))
                                                                 .child("Add to System PATH"),
                                                         )
@@ -581,7 +620,7 @@ impl Render for FedInstaller {
                                                         .child(
                                                             div()
                                                                 .text_size(px(12.0))
-                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                .font_weight(gpui::FontWeight::NORMAL)
                                                                 .text_color(gpui::rgb(0xececee))
                                                                 .child("Create Desktop Shortcut"),
                                                         )
@@ -614,7 +653,7 @@ impl Render for FedInstaller {
                                                         .child(
                                                             div()
                                                                 .text_size(px(12.0))
-                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                .font_weight(gpui::FontWeight::NORMAL)
                                                                 .text_color(gpui::rgb(0xececee))
                                                                 .child("Register Context Menu"),
                                                         )
@@ -680,7 +719,7 @@ impl Render for FedInstaller {
                                         .flex()
                                         .items_center()
                                         .text_size(px(12.0))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .font_weight(gpui::FontWeight::NORMAL)
                                         .text_color(gpui::rgb(0x09090b))
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -710,7 +749,7 @@ impl Render for FedInstaller {
                                 .child(
                                     div()
                                         .text_size(px(12.0))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .font_weight(gpui::FontWeight::NORMAL)
                                         .text_color(gpui::rgb(0xececee))
                                         .child(self.status_text.clone()),
                                 )
@@ -805,7 +844,7 @@ impl Render for FedInstaller {
                                                 .child(
                                                     div()
                                                         .text_size(px(14.0))
-                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .font_weight(gpui::FontWeight::NORMAL)
                                                         .text_color(gpui::rgb(0xf4f4f5))
                                                         .child("Fed has been installed"),
                                                 ),
@@ -828,7 +867,7 @@ impl Render for FedInstaller {
                                         .child(
                                             div()
                                                 .text_size(px(12.0))
-                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .font_weight(gpui::FontWeight::NORMAL)
                                                 .text_color(gpui::rgb(0xececee))
                                                 .child("Launch Fed now"),
                                         )
@@ -858,7 +897,7 @@ impl Render for FedInstaller {
                                         .flex()
                                         .items_center()
                                         .text_size(px(12.0))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .font_weight(gpui::FontWeight::NORMAL)
                                         .text_color(gpui::rgb(0x09090b))
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, window, _| {
@@ -916,7 +955,6 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         let _ = cx.text_system().add_fonts(vec![
             Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-Regular.otf")),
-            Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-SemiBold.otf")),
             Cow::Borrowed(include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf")),
         ]);
         let bounds = Bounds::centered(None, size(px(330.0), px(295.0)), cx);
