@@ -6583,7 +6583,7 @@ impl FedWorkspace {
             let raw = root.display().to_string();
             raw.strip_prefix("\\\\?\\").unwrap_or(&raw).to_string()
         } else {
-            "Minimal dark code editor".to_string()
+            "Clean no bullshit code editor".to_string()
         };
 
         div()
