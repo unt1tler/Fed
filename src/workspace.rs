@@ -106,10 +106,40 @@ fn truncate_presence_text(value: &str) -> String {
     value.chars().take(128).collect()
 }
 
-fn discord_language_asset(language: &str) -> (String, String) {
+fn discord_devicon_asset(icon: &str, label: &str) -> (String, String) {
+    (
+        format!(
+            "https://wsrv.nl/?url=cdn.jsdelivr.net/gh/devicons/devicon@latest/icons/{icon}/{icon}-original.svg&output=png&w=512&h=512&fit=contain"
+        ),
+        label.to_string(),
+    )
+}
+
+fn discord_language_asset(path: Option<&Path>, language: &str) -> (String, String) {
+    let file_name = path
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let extension = path
+        .and_then(Path::extension)
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    if file_name.starts_with("vite.") || file_name.starts_with("vite-") {
+        return discord_devicon_asset("vite", "Vite");
+    }
+    if extension == "jsx" || extension == "tsx" {
+        return discord_devicon_asset("react", "React");
+    }
+    if extension == "cjs" {
+        return discord_devicon_asset("nodejs", "Node.js CommonJS");
+    }
+
     let (icon, label) = match language.to_ascii_lowercase().as_str() {
-        "javascript" | "javascript react" => ("javascript", "JavaScript"),
-        "typescript" | "typescript react" => ("typescript", "TypeScript"),
+        "javascript" => ("javascript", "JavaScript"),
+        "typescript" => ("typescript", "TypeScript"),
         "rust" => ("rust", "Rust"),
         "python" => ("python", "Python"),
         "go" => ("go", "Go"),
@@ -119,20 +149,15 @@ fn discord_language_asset(language: &str) -> (String, String) {
         "css" | "scss" | "sass" => ("css3", "CSS"),
         "json" | "json with comments" => ("json", "JSON"),
         "markdown" | "mdx" => ("markdown", "Markdown"),
-        _ => (
-            "fed",
-            "Fed",
-        ),
+        _ => {
+            return (
+                "https://raw.githubusercontent.com/unt1tler/Fed/main/assets/fed-logo.png"
+                    .to_string(),
+                "Fed".to_string(),
+            )
+        }
     };
-    let image = if icon == "fed" {
-        "https://raw.githubusercontent.com/unt1tler/Fed/main/assets/fed-logo.png".to_string()
-    } else {
-        // Devicon publishes SVG originals; wsrv converts them to PNG for Discord's image proxy.
-        format!(
-            "https://wsrv.nl/?url=cdn.jsdelivr.net/gh/devicons/devicon@latest/icons/{icon}/{icon}-original.svg&output=png&w=512&h=512&fit=contain"
-        )
-    };
-    (image, label.to_string())
+    discord_devicon_asset(icon, label)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1153,6 +1178,7 @@ impl FedWorkspace {
                 buffer.title.clone(),
                 buffer.path.as_ref().map(|p| p.display().to_string()),
                 buffer.highlighter.language_name().to_string(),
+                buffer.path.clone(),
             )
         });
         let workspace = if self.file_tree.root.is_some() {
@@ -1162,7 +1188,7 @@ impl FedWorkspace {
         };
         let activity_key = if get_started {
             format!("getting-started:{workspace}")
-        } else if let Some((title, path, _)) = &active {
+        } else if let Some((title, path, _, _)) = &active {
             path.clone().unwrap_or_else(|| format!("untitled:{title}"))
         } else {
             format!("fed:{workspace}")
@@ -1177,14 +1203,14 @@ impl FedWorkspace {
         } else if self.settings.discord_rpc_show_file {
             active
                 .as_ref()
-                .map(|(title, _, _)| format!("Editing {title}"))
+                .map(|(title, _, _, _)| format!("Editing {title}"))
                 .unwrap_or_else(|| "Using Fed".to_string())
         } else {
             "Coding in Fed".to_string()
         };
         let state = if self.settings.discord_rpc_show_workspace {
             workspace
-        } else if let Some((_, _, language)) = &active {
+        } else if let Some((_, _, language, _)) = &active {
             language.clone()
         } else {
             "Fed code editor".to_string()
@@ -1197,7 +1223,7 @@ impl FedWorkspace {
         } else if self.settings.discord_rpc_show_file {
             active
                 .as_ref()
-                .map(|(_, _, language)| discord_language_asset(language))
+                .map(|(_, _, language, path)| discord_language_asset(path.as_deref(), language))
                 .unwrap_or_else(|| ("fed".to_string(), "Fed".to_string()))
         } else {
             (

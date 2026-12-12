@@ -65,6 +65,7 @@ pub struct TextBuffer {
     ast: Option<AstDocument>,
     ast_dirty: bool,
     ast_highlight_lines: Vec<Vec<HighlightSpan>>,
+    ast_error_lines: Vec<Vec<std::ops::Range<usize>>>,
     selection_history: Vec<(usize, usize)>,
     undo_stack: Vec<EditRecord>,
     redo_stack: Vec<EditRecord>,
@@ -90,6 +91,7 @@ impl TextBuffer {
             ast: None,
             ast_dirty: false,
             ast_highlight_lines: Vec::new(),
+            ast_error_lines: Vec::new(),
             selection_history: Vec::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -130,6 +132,7 @@ impl TextBuffer {
             ast,
             ast_dirty,
             ast_highlight_lines: Vec::new(),
+            ast_error_lines: Vec::new(),
             selection_history: Vec::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -168,6 +171,7 @@ impl TextBuffer {
         self.ast = AstDocument::new(Some(&path));
         self.ast_dirty = self.ast.is_some();
         self.ast_highlight_lines.clear();
+        self.ast_error_lines.clear();
         self.selection_history.clear();
         self.path = Some(path);
     }
@@ -198,16 +202,20 @@ impl TextBuffer {
         }
         if self.rope.len_bytes() > 512_000 {
             self.ast_highlight_lines.clear();
+            self.ast_error_lines.clear();
             self.ast_dirty = false;
             return;
         }
         let Some(ast) = self.ast.as_mut() else {
+            self.ast_highlight_lines.clear();
+            self.ast_error_lines.clear();
             self.ast_dirty = false;
             return;
         };
         let text = self.rope.to_string();
         ast.parse(&text);
         self.ast_highlight_lines = ast.highlight_lines(&text);
+        self.ast_error_lines = ast.error_ranges_by_line(&text);
         self.ast_dirty = false;
     }
 
@@ -226,6 +234,16 @@ impl TextBuffer {
                 String::new()
             }
         })
+    }
+
+    pub fn syntax_error_ranges(&mut self, line_idx: usize) -> &[std::ops::Range<usize>] {
+        if self.ast.is_some() && self.rope.len_bytes() <= 512_000 {
+            self.ensure_ast();
+        }
+        self.ast_error_lines
+            .get(line_idx)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub fn cursor_line_col(&self) -> (usize, usize) {

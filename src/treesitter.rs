@@ -1,4 +1,5 @@
 ﻿use crate::syntax::{HighlightSpan, TokenKind};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::OnceLock;
 use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator, Tree};
@@ -267,6 +268,82 @@ impl AstDocument {
                 spans
             })
             .collect()
+    }
+
+    pub fn error_ranges_by_line(&self, text: &str) -> Vec<Vec<Range<usize>>> {
+        let mut line_starts = vec![0usize];
+        for (i, byte) in text.bytes().enumerate() {
+            if byte == b'\n' {
+                line_starts.push(i + 1);
+            }
+        }
+        let mut ranges = vec![Vec::new(); line_starts.len()];
+        let Some(tree) = &self.tree else {
+            return ranges;
+        };
+
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            let is_error = node.is_error();
+            let is_missing = node.is_missing();
+            if is_error || is_missing {
+                let start = node.start_byte().min(text.len());
+                let mut end = node.end_byte().min(text.len());
+                if end <= start && start < text.len() {
+                    end = start + 1;
+                }
+                let first_line = line_starts
+                    .partition_point(|&line_start| line_start <= start)
+                    .saturating_sub(1);
+                if end == start && is_missing {
+                    let line_start = line_starts[first_line];
+                    let local = start.saturating_sub(line_start);
+                    ranges[first_line].push(local..local);
+                } else if end > start {
+                    let last_line = line_starts
+                        .partition_point(|&line_start| line_start < end)
+                        .saturating_sub(1);
+                    for line in first_line..=last_line.min(ranges.len().saturating_sub(1)) {
+                        let line_start = line_starts[line];
+                        let line_end = line_starts
+                            .get(line + 1)
+                            .copied()
+                            .unwrap_or(text.len())
+                            .saturating_sub(usize::from(line + 1 < line_starts.len()));
+                        let local_start = start.saturating_sub(line_start).min(line_end - line_start);
+                        let local_end = end.saturating_sub(line_start).min(line_end - line_start);
+                        if local_end > local_start {
+                            ranges[line].push(local_start..local_end);
+                        }
+                    }
+                }
+                // Avoid underlining all descendants of a recovery ERROR node.
+                if is_error {
+                    continue;
+                }
+            }
+            for child_index in (0..node.child_count()).rev() {
+                if let Some(child) = node.child(child_index) {
+                    stack.push(child);
+                }
+            }
+        }
+
+        for line_ranges in &mut ranges {
+            line_ranges.sort_by_key(|range| range.start);
+            let mut merged: Vec<Range<usize>> = Vec::with_capacity(line_ranges.len());
+            for range in line_ranges.drain(..) {
+                if let Some(last) = merged.last_mut()
+                    && range.start <= last.end
+                {
+                    last.end = last.end.max(range.end);
+                } else {
+                    merged.push(range);
+                }
+            }
+            *line_ranges = merged;
+        }
+        ranges
     }
 }
 

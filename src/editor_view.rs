@@ -182,6 +182,7 @@ pub struct PreparedLine {
     pub selection_bytes: Option<Range<usize>>,
     pub match_byte_ranges: Vec<(Range<usize>, bool)>,
     pub bracket_byte_ranges: Vec<Range<usize>>,
+    pub syntax_error_byte_ranges: Vec<Range<usize>>,
 }
 
 pub fn prepare_editor_paint(
@@ -329,6 +330,12 @@ pub fn prepare_editor_paint(
             }
         }
 
+        let syntax_error_byte_ranges = buffer
+            .syntax_error_ranges(line_idx)
+            .iter()
+            .map(|range| raw_to_disp(range.start).min(4096)..raw_to_disp(range.end).min(4096))
+            .collect();
+
         drop(raw_to_disp);
 
         prepared_lines.push(PreparedLine {
@@ -340,6 +347,7 @@ pub fn prepare_editor_paint(
             selection_bytes,
             match_byte_ranges,
             bracket_byte_ranges,
+            syntax_error_byte_ranges,
         });
     }
 
@@ -550,6 +558,29 @@ pub fn paint_editor(
                         window,
                         cx,
                     );
+                }
+
+                // Wavy red underlines mark Tree-sitter syntax errors.
+                let error_color: Hsla = gpui::rgb(0xf87171).into();
+                for error_range in &line.syntax_error_byte_ranges {
+                    let x_start = text_origin.x + line.shaped.x_for_index(error_range.start);
+                    let x_range_end = text_origin.x + line.shaped.x_for_index(error_range.end);
+                    let x_end = x_range_end.max(x_start + px(6.0));
+                    let base_y = y + m.line_height - px(2.0);
+                    let mut path = PathBuilder::stroke(px(1.25));
+                    path.move_to(point(x_start, base_y));
+                    let mut x = x_start;
+                    let mut up = true;
+                    while x < x_end {
+                        let next_x = (x + px(3.0)).min(x_end);
+                        let next_y = if up { base_y - px(1.5) } else { base_y };
+                        path.line_to(point(next_x, next_y));
+                        x = next_x;
+                        up = !up;
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, error_color);
+                    }
                 }
 
                 if line.line_idx == prepared.cursor_line

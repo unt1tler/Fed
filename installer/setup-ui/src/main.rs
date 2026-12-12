@@ -508,7 +508,7 @@ impl FedInstaller {
                         let un_cmd = format!("\"{}\" --uninstall", uninstaller_path.display());
                         let rk = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fed";
                         reg_set(rk, Some("DisplayName"), "REG_SZ", "Fed");
-                        reg_set(rk, Some("DisplayVersion"), "REG_SZ", "0.1.2");
+                        reg_set(rk, Some("DisplayVersion"), "REG_SZ", "0.1.3");
                         reg_set(rk, Some("Publisher"), "REG_SZ", "unt1tler");
                         reg_set(rk, Some("InstallLocation"), "REG_SZ", &dir_s);
                         reg_set(rk, Some("DisplayIcon"), "REG_SZ", &exe_s);
